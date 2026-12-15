@@ -1,0 +1,107 @@
+# Auth Infrastructure - Environment Variables
+# Copy these values into your .env file (or your hosting provider's env var dashboard)
+# BEFORE deploying. Replace every <placeholder> with your own value.
+#
+# Never commit real secrets to version control.
+
+# =====================================================================
+# 1. Application
+# =====================================================================
+APP_NAME=auth-infrastructure
+ENVIRONMENT=development          # development | staging | production
+DEBUG=false
+
+# =====================================================================
+# 2. Security  (Generate with: python -c "import secrets; print(secrets.token_urlsafe(32))")
+# =====================================================================
+SECRET_KEY=<generate-with-python-secrets-token-urlsafe-32>
+
+# =====================================================================
+# 3. Database Provider
+# =====================================================================
+# postgresql | supabase | firebase
+DATABASE_PROVIDER=postgresql
+
+# ---- PostgreSQL / Supabase connection URL ----
+# Supabase: get from Supabase Dashboard > Settings > Database > Connection string
+# Format: postgresql+psycopg2://postgres.<project_ref>:<password>@db.<project_ref>.supabase.co:5432/postgres
+DATABASE_URL=<your-postgresql-connection-url>
+
+# ---- Supabase (only if DATABASE_PROVIDER=supabase and DATABASE_URL is not set) ----
+SUPABASE_PROJECT_REF=<your-supabase-project-ref>
+SUPABASE_DB_PASSWORD=<your-supabase-database-password>
+
+# ---- Firebase (only if DATABASE_PROVIDER=firebase) ----
+FIREBASE_CREDENTIALS_PATH=<path-to-firebase-service-account-json>
+FIREBASE_PROJECT_ID=<your-firebase-project-id>
+
+# =====================================================================
+# 4. Token Expiry (seconds)
+# =====================================================================
+ACCESS_TOKEN_EXPIRY=900
+REFRESH_TOKEN_EXPIRY=604800
+SESSION_EXPIRY=604800
+EMAIL_VERIFICATION_EXPIRY=86400
+PASSWORD_RESET_EXPIRY=900
+
+# =====================================================================
+# 5. CORS
+# =====================================================================
+CORS_ORIGINS=http://localhost:3000,http://localhost:5173   # your frontend domains, comma-separated
+
+# =====================================================================
+# 6. Rate Limiting
+# =====================================================================
+RATE_LIMIT_ENABLED=true
+RATE_LIMIT_AUTH=10/minute
+RATE_LIMIT_GENERAL=100/minute
+
+# =====================================================================
+# 7. Email Provider
+# =====================================================================
+# smtp | log | test
+EMAIL_PROVIDER=log
+SMTP_HOST=<your-smtp-host>
+SMTP_PORT=587
+SMTP_USER=<your-smtp-user>
+SMTP_PASSWORD=<your-smtp-password>
+SMTP_USE_TLS=true
+EMAIL_FROM=noreply@yourdomain.com
+EMAIL_FROM_NAME=Auth Infrastructure
+
+# =====================================================================
+# 8. Cookie Security
+# =====================================================================
+# Set COOKIE_SECURE=true in production (requires HTTPS)
+COOKIE_SECURE=false
+COOKIE_HTTPONLY=true
+COOKIE_SAMESITE=Lax
+COOKIE_DOMAIN=
+
+# =====================================================================
+# 9. Logging
+# =====================================================================
+LOG_LEVEL=INFO
+
+# =====================================================================
+# 10. Multi-Application
+# =====================================================================
+DEFAULT_APP_NAME=default
+DEFAULT_APP_ALLOWED_ORIGINS=*
+
+# =====================================================================
+# 11. Vercel (serverless) — only needed on the vercel branch
+# =====================================================================
+VERCEL=1
+VERCEL_RATE_LIMIT=0         # set to 1 to enable rate limiting on Vercel (not recommended)
+
+# =====================================================================
+# Example Supabase .env (minimal, ready to copy)
+# =====================================================================
+# DATABASE_PROVIDER=supabase
+# SUPABASE_PROJECT_REF=abcdefghijklmnop
+# SUPABASE_DB_PASSWORD=your_db_password
+# SECRET_KEY=<generate-with-python-secrets-token-urlsafe-32>
+# ENVIRONMENT=production
+# CORS_ORIGINS=https://your-frontend.vercel.app
+# DATABASE_URL=                # leave empty if using SUPABASE_PROJECT_REF above
