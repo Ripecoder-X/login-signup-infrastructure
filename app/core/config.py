@@ -24,10 +24,11 @@ class Settings(BaseSettings):
     bcrypt_rounds: int = Field(default=14, description="Argon2 cost parameter")
 
     # ---- Database provider ----
-    database_provider: str = Field(default="postgresql", description="postgresql | firebase")
-    database_url: Optional[str] = Field(default=None, description="PostgreSQL connection URL")
+    database_provider: str = Field(default="postgresql", description="postgresql | supabase | firebase")
+    database_url: Optional[str] = Field(default=None, description="PostgreSQL/Supabase connection URL")
+    supabase_project_ref: Optional[str] = Field(default=None, description="Supabase project reference (used to build DATABASE_URL)")
+    supabase_db_password: Optional[str] = Field(default=None, description="Supabase database password")
     firebase_credentials_path: Optional[str] = Field(default=None, description="Path to Firebase service account JSON")
-    firebase_project_id: Optional[str] = Field(default=None, description="Firebase project ID")
 
     # ---- Token expiry (seconds) ----
     access_token_expiry: int = Field(default=900, description="Access token lifetime in seconds (15 min)")
@@ -79,7 +80,7 @@ class Settings(BaseSettings):
     @field_validator("database_provider")
     @classmethod
     def _validate_provider(cls, v: str) -> str:
-        allowed = {"postgresql", "firebase"}
+        allowed = {"postgresql", "supabase", "firebase"}
         if v not in allowed:
             raise ValueError(f"database_provider must be one of {allowed}")
         return v
@@ -97,6 +98,23 @@ class Settings(BaseSettings):
     def cookie_secure_effective(self) -> bool:
         """Force Secure cookies in production unless explicitly disabled."""
         return self.cookie_secure or self.is_production
+
+    @property
+    def supabase_database_url(self) -> Optional[str]:
+        """Build a Supabase PostgreSQL connection URL from project ref + password.
+
+        Supabase connection string format:
+        postgresql+psycopg2://postgres.<project_ref>:<password>@<host>:5432/postgres
+        """
+        if not self.supabase_project_ref or not self.supabase_db_password:
+            return None
+        # Supabase hosts the DB at aws-0-<region>.pooler.supabase.com typically,
+        # but the simplest reliable form uses the project ref directly.
+        return (
+            f"postgresql+psycopg2://postgres.{self.supabase_project_ref}:"
+            f"{self.supabase_db_password}@"
+            f"db.{self.supabase_project_ref}.supabase.co:5432/postgres"
+        )
 
 
 def load_settings() -> Settings:

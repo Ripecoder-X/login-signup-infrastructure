@@ -14,6 +14,7 @@ from app.providers.base import (
 )
 from app.providers.firebase import FirebaseProvider
 from app.providers.postgresql import PostgreSQLProvider
+from app.providers.supabase import SupabaseProvider
 
 
 def create_provider(settings: Settings):
@@ -24,11 +25,8 @@ def create_provider(settings: Settings):
     ApplicationProvider.
     """
     provider = settings.database_provider.lower()
-    if provider == "postgresql":
-        if not settings.database_url:
-            from app.core.exceptions import ConfigurationError
-            raise ConfigurationError("DATABASE_URL is required when DATABASE_PROVIDER=postgresql")
-        return PostgreSQLProvider(settings.database_url, settings=settings)
+    if provider in ("postgresql", "supabase"):
+        return SupabaseProvider(settings)
     if provider == "firebase":
         if not settings.firebase_credentials_path:
             from app.core.exceptions import ConfigurationError
@@ -46,4 +44,5 @@ __all__ = [
     "RBACProvider",
     "AuditProvider",
     "ApplicationProvider",
+    "SupabaseProvider",
 ]
