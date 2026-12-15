@@ -46,7 +46,13 @@ def _resolve_app_id() -> str:
         if not app or not app["is_active"]:
             raise NotFoundError("Application not found or inactive")
         return app["id"]
-    return current_app.config["APP_ID"]
+    app_id = current_app.config["APP_ID"]
+    if app_id is None:
+        raise NotFoundError(
+            "No default application bootstrapped. Run database migrations "
+            "(alembic upgrade head) and supply an X-App-Id header."
+        )
+    return app_id
 
 
 @bp.errorhandler(AuthError)

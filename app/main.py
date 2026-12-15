@@ -1,9 +1,12 @@
 """Flask application factory.
 
 Wires together configuration, providers, services, middleware and routes.
+Works both as a long-running server (gunicorn) and on serverless platforms
+(Vercel, AWS Lambda, etc.) via a WSGI entrypoint.
 """
 
 import logging
+import os
 
 from flask import Flask, g, jsonify
 
@@ -31,6 +34,8 @@ from app.middleware.rate_limiting import register_rate_limiting
 
 logger = logging.getLogger("auth-infrastructure")
 
+IS_VERCEL = os.environ.get("VERCEL") == "1"
+
 
 def create_app(settings: Settings = None) -> Flask:
     if settings is None:
@@ -44,6 +49,7 @@ def create_app(settings: Settings = None) -> Flask:
         APP_ID=None,  # set below
         BASE_URL=settings.base_url,
         DEBUG=settings.debug,
+        IS_VERCEL=IS_VERCEL,
     )
 
     # ---- Logging ----
@@ -75,15 +81,21 @@ def create_app(settings: Settings = None) -> Flask:
     app.application_service = application_service
 
     # ---- Bootstrap default application ----
-    default_app = None
-    for a in application_service.list_applications():
-        if a["name"] == settings.default_app_name:
-            default_app = a
-            break
-    if default_app is None:
-        created = application_service.create_application(name=settings.default_app_name)
-        default_app = created
-    app.config["APP_ID"] = default_app["id"]
+    # On serverless platforms (Vercel), the DB may not have the default app yet.
+    # Wrap in try/except so a cold start doesn't crash before migrations run.
+    try:
+        default_app = None
+        for a in application_service.list_applications():
+            if a["name"] == settings.default_app_name:
+                default_app = a
+                break
+        if default_app is None:
+            created = application_service.create_application(name=settings.default_app_name)
+            default_app = created
+        app.config["APP_ID"] = default_app["id"]
+    except Exception as exc:  # DB not migrated yet; endpoints will return 500 until ready
+        app.logger.warning(f"Could not bootstrap default application: {exc}")
+        app.config["APP_ID"] = None
 
     # ---- Blueprints ----
     app.register_blueprint(auth_bp)
@@ -101,9 +113,14 @@ def create_app(settings: Settings = None) -> Flask:
 
     # ---- Middleware ----
     register_security_middleware(app, settings)
-    register_rate_limiting(app, settings)
+    # In-memory rate limiting does not work across serverless instances.
+    # Disable on Vercel unless explicitly enabled via VERCEL_RATE_LIMIT=1.
+    if IS_VERCEL and os.environ.get("VERCEL_RATE_LIMIT") != "1":
+        app.limiter = None
+    else:
+        register_rate_limiting(app, settings)
     register_error_handlers(app)
 
-    logger.info("Auth infrastructure started (provider=%s, env=%s)",
-                settings.database_provider, settings.environment)
+    logger.info("Auth infrastructure started (provider=%s, env=%s, vercel=%s)",
+                settings.database_provider, settings.environment, IS_VERCEL)
     return app
