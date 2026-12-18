@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     email_from: str = Field(default="noreply@localhost")
     email_from_name: str = Field(default="Auth Infrastructure")
 
+    # ---- OTP (login two-factor) ----
+    otp_check: bool = Field(default=False, description="Require OTP on login when true")
+    otp_expiry: int = Field(default=300, description="OTP lifetime in seconds (5 min)")
+
     # ---- Cookie security ----
     cookie_secure: bool = Field(default=False, description="Set Secure flag on cookies (True in production behind HTTPS)")
     cookie_httponly: bool = Field(default=True)

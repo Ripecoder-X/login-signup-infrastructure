@@ -44,3 +44,13 @@ class ChangePasswordRequest(BaseModel):
 class UpdateUserRequest(BaseModel):
     email: Optional[EmailStr] = None
     password: Optional[str] = Field(default=None, min_length=8)
+
+
+class OtpRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class OtpVerifyRequest(BaseModel):
+    challenge: str
+    otp_code: str = Field(min_length=6, max_length=6)
