@@ -46,8 +46,13 @@ class NotFoundError(AuthError):
 class UnauthorizedError(AuthError):
     """Raised when authentication is required or failed."""
 
-    def __init__(self, message: str = "Unauthorized"):
-        super().__init__(message, status_code=401, error_code="unauthorized")
+    def __init__(
+        self,
+        message: str = "Unauthorized",
+        error_code: Optional[str] = "unauthorized",
+        details: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__(message, status_code=401, error_code=error_code, details=details)
 
 
 class ForbiddenError(AuthError):

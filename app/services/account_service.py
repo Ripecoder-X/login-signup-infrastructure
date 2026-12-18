@@ -44,12 +44,15 @@ class AccountService:
 
     def forgot_password(self, app_id: str, email: str, base_url: str,
                         ip_address: str = None) -> None:
-        # Always succeed (no account enumeration) even if email not found
         user = self._provider.get_user_by_email(app_id, email)
         if not user:
-            return
+            raise UnauthorizedError(
+                "No account found with this email address",
+                error_code="account_not_found",
+                details={"email": email, "can_register": True},
+            )
         if not user.is_active:
-            return
+            raise UnauthorizedError("Account is inactive")
         token = self._provider.create_password_reset_token(app_id, user.id)
         reset_url = f"{base_url.rstrip('/')}/api/v1/auth/reset-password?token={token}"
         body = (

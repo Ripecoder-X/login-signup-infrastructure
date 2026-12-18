@@ -71,15 +71,18 @@ class AuthenticationService:
               ip_address: Optional[str]) -> dict:
         email = email.strip().lower()
         user = self._users.get_user_by_email(app_id, email)
-        if user is None or not user.is_active:
-            # Always perform a hash to avoid timing-based enumeration
-            self._password.hash("dummy-password-placeholder")
-            raise UnauthorizedError("Invalid credentials")
-
+        if user is None:
+            raise UnauthorizedError(
+                "No account found with this email address",
+                error_code="account_not_found",
+                details={"email": email, "can_register": True},
+            )
+        if not user.is_active:
+            raise UnauthorizedError("Account is inactive")
         if not self._password.verify(password, user.password_hash or ""):
             self._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.failed",
                                     description="Failed login attempt", ip_address=ip_address)
-            raise UnauthorizedError("Invalid credentials")
+            raise UnauthorizedError("Invalid password")
 
         # Create session
         session = self._sessions.create_session(

@@ -97,22 +97,26 @@ def login():
     app_id = _resolve_app_id()
     email = body.email.strip().lower()
 
-    # Verify credentials first (no tokens issued yet)
+    # Validate credentials (raises if account not found or wrong password)
     user = service._users.get_user_by_email(app_id, email)
-    if user is None or not user.is_active:
-        service._password.hash("dummy-password-placeholder")
-        raise UnauthorizedError("Invalid credentials")
+    if user is None:
+        raise UnauthorizedError(
+            "No account found with this email address",
+            error_code="account_not_found",
+            details={"email": email, "can_register": True},
+        )
+    if not user.is_active:
+        raise UnauthorizedError("Account is inactive")
     if not service._password.verify(body.password, user.password_hash or ""):
         service._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.failed",
                                    description="Failed login attempt", ip_address=request.remote_addr)
-        raise UnauthorizedError("Invalid credentials")
+        raise UnauthorizedError("Invalid password")
 
     # If OTP check is enabled, issue a challenge + send OTP instead of tokens
     if current_app.config.get("OTP_CHECK", False):
         otp_code = current_app.provider.create_otp_token(app_id=app_id, user_id=user.id)
         # Send OTP via email
         try:
-            otp_url = f"{current_app.config.get('BASE_URL', '')}/api/v1/auth/verify-otp"
             body_text = (
                 f"Your login OTP code is: {otp_code}\n"
                 f"This code expires in {current_app.config.get('OTP_EXPIRY', 300) // 60} minutes.\n"
@@ -124,10 +128,11 @@ def login():
                 body=body_text,
             )
         except Exception:
-            # OTP delivery failure should not leak whether account exists
             pass
         # Create a short-lived challenge JWT containing user_id + app_id
         token_service: TokenService = current_app.token_service
+        from datetime import datetime, timezone, timedelta
+        import jwt
         now = datetime.now(timezone.utc)
         challenge_payload = {
             "sub": user.id,
@@ -136,7 +141,6 @@ def login():
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(seconds=current_app.config.get("OTP_EXPIRY", 300))).timestamp()),
         }
-        import jwt
         challenge = jwt.encode(challenge_payload, current_app.config["SECRET_KEY"], algorithm="HS256")
         service._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.otp_sent",
                                    description="OTP sent for login", ip_address=request.remote_addr)
