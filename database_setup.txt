@@ -1,0 +1,313 @@
+DATABASE SETUP GUIDE - Auth Infrastructure
+===========================================
+
+This file explains how to connect the Auth Infrastructure backend to
+different database providers: local PostgreSQL, Supabase, and Firebase.
+
+The app uses a provider abstraction layer. All database-specific code
+lives inside provider adapters, so switching providers only requires
+changing environment variables - no code changes needed.
+
+Supported providers: postgresql | supabase | firebase
+
+=====================================================================
+STEP 1: COPY THE ENV TEMPLATE
+=====================================================================
+
+cd /home/ripecoder/login-signup-infrastructure
+cp .env.example .env
+# Edit .env with your database-specific values
+
+=====================================================================
+OPTION A: LOCAL POSTGRESQL (Default / Development)
+=====================================================================
+
+Use this for local development and testing. PostgreSQL runs on your
+machine or a self-hosted server.
+
+Required .env values:
+
+  DATABASE_PROVIDER=postgresql
+  DATABASE_URL=postgresql+psycopg2://<user>:<password>@<host>:<port>/<dbname>
+  FIREBASE_CREDENTIALS_PATH=
+  FIREBASE_PROJECT_ID=
+
+Example (local machine, port 5433):
+
+  DATABASE_PROVIDER=postgresql
+  DATABASE_URL=postgresql+psycopg2://ripecoder:postgres@127.0.0.1:5433/auth_infra
+
+Setup steps:
+
+  1. Install PostgreSQL:
+     sudo apt install postgresql postgresql-contrib
+
+  2. Start PostgreSQL:
+     sudo systemctl start postgresql
+     sudo systemctl enable postgresql
+
+  3. Create the database and user:
+     sudo -u postgres psql
+     CREATE DATABASE auth_infra;
+     CREATE USER ripecoder WITH PASSWORD 'postgres';
+     GRANT ALL PRIVILEGES ON DATABASE auth_infra TO ripecoder;
+     \q
+
+  4. Run migrations:
+     cd /home/ripecoder/login-signup-infrastructure
+     alembic upgrade head
+
+  5. Verify tables exist:
+     PGPASSWORD=postgres psql -h 127.0.0.1 -p 5433 -U ripecoder -d auth_infra -c "\dt"
+
+Connection URL format:
+
+  postgresql+psycopg2://<user>:<password>@<host>:<port>/<database>
+
+Notes:
+  - The +psycopg2 driver is required for SQLAlchemy async/sync ops.
+  - Use port 5432 for default PostgreSQL installs, 5433 if customized.
+  - Set COOKIE_SECURE=false for local dev (no HTTPS).
+  - Set ENVIRONMENT=development for local debugging.
+
+=====================================================================
+OPTION B: SUPABASE (Managed PostgreSQL)
+=====================================================================
+
+Supabase is a managed PostgreSQL service with built-in auth, storage,
+and realtime features. Use this for production or managed hosting.
+
+Method 1: Use DATABASE_URL (Recommended)
+-----------------------------------------
+
+  DATABASE_PROVIDER=postgresql
+  DATABASE_URL=postgresql+psycopg2://postgres.<project_ref>:<password>@db.<project_ref>.supabase.co:5432/postgres
+
+Get the connection string from:
+  Supabase Dashboard > Settings > Database > Connection string > URI
+
+Method 2: Use SUPABASE_PROJECT_REF + SUPABASE_DB_PASSWORD
+----------------------------------------------------------
+
+  DATABASE_PROVIDER=postgresql
+  DATABASE_URL=
+  SUPABASE_PROJECT_REF=<your-project-ref>
+  SUPABASE_DB_PASSWORD=<your-database-password>
+
+Required .env values:
+
+  DATABASE_PROVIDER=postgresql
+  DATABASE_URL=<supabase-connection-url>   # OR use SUPABASE_PROJECT_REF + SUPABASE_DB_PASSWORD
+  SUPABASE_PROJECT_REF=<optional>
+  SUPABASE_DB_PASSWORD=<optional>
+  FIREBASE_CREDENTIALS_PATH=
+  FIREBASE_PROJECT_ID=
+
+Setup steps:
+
+  1. Create a Supabase project at https://supabase.com
+
+  2. Get your database credentials:
+     Dashboard > Settings > Database > Connection string > URI
+     Example: postgresql+psycopg2://postgres.abcdefghijklmnop:password@db.abcdefghijklmnop.supabase.co:5432/postgres
+
+  3. Run migrations against Supabase:
+     cd /home/ripecoder/login-signup-infrastructure
+     DATABASE_URL=<your-supabase-url> alembic upgrade head
+
+  4. Verify tables exist in Supabase Dashboard > Table Editor
+
+Notes:
+  - Supabase requires SSL by default. The psycopg2 driver handles this
+    automatically when using the Supabase connection URI.
+  - Set COOKIE_SECURE=true in production (served behind HTTPS).
+  - Set ENVIRONMENT=production for production deployments.
+  - Supabase's built-in Auth is separate from this app's auth - this app
+    manages its own users, sessions, and tokens in the Supabase database.
+
+=====================================================================
+OPTION C: FIREBASE (NoSQL / Document Database)
+=====================================================================
+
+Firebase uses Firestore (NoSQL) instead of PostgreSQL. Some features
+that rely on relational data (sessions, RBAC, multi-application
+isolation, audit events) are NOT natively supported by Firebase Auth and
+will raise NotSupportedError (501). Use Firebase custom claims for
+simple authorization.
+
+Required .env values:
+
+  DATABASE_PROVIDER=firebase
+  DATABASE_URL=
+  FIREBASE_CREDENTIALS_PATH=<path-to-service-account-json>
+  FIREBASE_PROJECT_ID=<your-firebase-project-id>
+
+Setup steps:
+
+  1. Create a Firebase project at https://console.firebase.google.com
+
+  2. Generate a service account key:
+     Project Settings > Service Accounts > Generate new private key
+     Download the JSON file
+
+  3. Place the JSON file on your server:
+     /home/ripecoder/login-signup-infrastructure/firebase-service-account.json
+
+  4. Set environment variables:
+     DATABASE_PROVIDER=firebase
+     FIREBASE_CREDENTIALS_PATH=/home/ripecoder/login-signup-infrastructure/firebase-service-account.json
+     FIREBASE_PROJECT_ID=<your-project-id>
+
+  5. Firebase does not use SQL migrations. Collections are created
+     automatically on first write.
+
+Notes:
+  - Firebase provider supports: users, password hashing (via Firebase Auth),
+    email verification, password reset.
+  - Firebase provider does NOT support: sessions, RBAC, audit events,
+    multi-application isolation natively. These raise NotSupportedError (501).
+  - Use Firebase custom claims for role-based access control.
+  - Set COOKIE_SECURE=true in production.
+  - Set ENVIRONMENT=production for production deployments.
+
+=====================================================================
+STEP 2: RUN MIGRATIONS (PostgreSQL & Supabase Only)
+=====================================================================
+
+Firebase does not require migrations.
+
+For PostgreSQL and Supabase:
+
+  cd /home/ripecoder/login-signup-infrastructure
+
+  # Using .env file:
+  alembic upgrade head
+
+  # Or override DATABASE_URL inline:
+  DATABASE_URL=<your-url> alembic upgrade head
+
+Verify migrations:
+
+  alembic current
+  alembic history
+
+To create a new migration after model changes:
+
+  alembic revision --autogenerate -m "description"
+  alembic upgrade head
+
+=====================================================================
+STEP 3: START THE APP
+=====================================================================
+
+Local development (both servers):
+
+  cd /home/ripecoder
+  python3 run.py
+
+  Auth API : http://127.0.0.1:8000
+  Mock App : http://127.0.0.1:3000
+
+Auth API only:
+
+  cd /home/ripecoder/login-signup-infrastructure
+  export FLASK_APP=app.main:create_app
+  flask run --port 8000 --host 127.0.0.1
+
+Mock app only:
+
+  cd /home/ripecoder/mock-app
+  python3 app.py
+
+Docker deployment:
+
+  cd /home/ripecoder/login-signup-infrastructure
+  cp .env.example .env
+  # Edit .env with your database credentials
+  docker compose up --build
+
+=====================================================================
+STEP 4: ENVIRONMENT VARIABLE QUICK REFERENCE
+=====================================================================
+
+Variable              | Local PostgreSQL     | Supabase             | Firebase
+----------------------|----------------------|----------------------|----------------------
+DATABASE_PROVIDER     | postgresql           | postgresql           | firebase
+DATABASE_URL          | Required             | Required (or ref+pw) | Empty
+SUPABASE_PROJECT_REF  | Empty                | Optional             | Empty
+SUPABASE_DB_PASSWORD  | Empty                | Optional             | Empty
+FIREBASE_CRED_PATH    | Empty                | Empty                | Required
+FIREBASE_PROJECT_ID   | Empty                | Empty                | Required
+SECRET_KEY            | Required             | Required             | Required
+ENVIRONMENT           | development          | production           | production
+COOKIE_SECURE         | false                | true                 | true
+BASE_URL              | http://127.0.0.1:3000| https://your-app.com | https://your-app.com
+OTP_CHECK             | false/true           | false/true           | false/true
+OTP_EXPIRY            | 300                  | 300                  | 300
+
+=====================================================================
+STEP 5: VERIFY CONNECTION
+=====================================================================
+
+Test that the app can connect to your database:
+
+  cd /home/ripecoder/login-signup-infrastructure
+  curl -s http://127.0.0.1:8000/health
+
+Expected response:
+  {"environment":"development","service":"auth-infrastructure","status":"ok"}
+
+If you get a database connection error, check:
+  1. DATABASE_URL is correct in .env
+  2. PostgreSQL/Supabase is running and accessible
+  3. Firewall allows connections on port 5432/5433
+  4. Migrations have been run (alembic upgrade head)
+
+=====================================================================
+TROUBLESHOOTING
+=====================================================================
+
+Problem: "password authentication failed"
+  Fix: Check DATABASE_URL username/password. Ensure the database user
+  exists and has privileges on the target database.
+
+Problem: "connection refused"
+  Fix: Verify PostgreSQL is running (service postgresql status).
+  Check host and port in DATABASE_URL. For Supabase, ensure your IP
+  is allowed in Supabase Dashboard > Settings > Network > Allowed IPs.
+
+Problem: "table users does not exist"
+  Fix: Run migrations: alembic upgrade head
+
+Problem: Firebase "invalid credential"
+  Fix: Regenerate the service account JSON at Firebase Console >
+  Project Settings > Service Accounts. Ensure FIREBASE_CREDENTIALS_PATH
+  points to the correct file.
+
+Problem: "OTP email not received"
+  Fix: Check SMTP settings in .env (EMAIL_PROVIDER=smtp, SMTP_HOST,
+  SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_USE_TLS). Check auth server
+  logs for SMTP errors.
+
+=====================================================================
+FILES IN THIS PROJECT
+=====================================================================
+
+  app/core/config.py          - Pydantic settings (loads .env)
+  app/providers/base.py       - Abstract provider interfaces
+  app/providers/postgresql.py - PostgreSQL provider implementation
+  app/providers/firebase.py   - Firebase provider implementation
+  app/providers/supabase.py   - Supabase provider (uses PostgreSQL under hood)
+  app/core/authentication.py  - Auth business logic (provider-independent)
+  app/core/security.py        - Token/password cryptography
+  migrations/                 - Alembic SQL migrations (PostgreSQL only)
+  .env.example                - Environment variable template
+  .env                        - Your local environment variables (gitignored)
+  docker-compose.yml          - Docker deployment
+  Dockerfile                  - Container build
+  vercel.json                 - Vercel serverless config
+  api/index.py                - Vercel serverless entrypoint
+
+=====================================================================
+END OF GUIDE
+=====================================================================
