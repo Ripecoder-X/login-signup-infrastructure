@@ -5,6 +5,7 @@ SQLAlchemy ORM (no raw string interpolation), preventing SQL injection.
 """
 
 import json
+import secrets
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -19,6 +20,7 @@ from app.models import (
     Application,
     AuditEvent,
     EmailVerificationToken,
+    OtpToken,
     PasswordResetToken,
     Permission,
     Role,
@@ -452,6 +454,44 @@ class PostgreSQLProvider(UserProvider, SessionProvider, RefreshTokenProvider, RB
     def reset_password(self, app_id: str, user_id: str, new_password_hash: str) -> bool:
         user = self.update_user(app_id, user_id, {"password_hash": new_password_hash})
         return user is not None
+
+    # ------------------------------------------------------------------ #
+    # OTP (login two-factor)
+    # ------------------------------------------------------------------ #
+    def create_otp_token(self, app_id: str, user_id: str) -> str:
+        """Generate a 6-digit OTP, hash it, store it, return the plain code."""
+        user = self.get_user_by_id(app_id, user_id)
+        if not user:
+            raise NotFoundError("User not found")
+        plain = f"{secrets.randbelow(1000000):06d}"
+        token_hash = self._token_service.hash_token(plain)
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=self._settings.otp_expiry)
+        with self._session() as s:
+            s.execute(delete(OtpToken).where(
+                OtpToken.user_id == user_id,
+                OtpToken.used_at.is_(None),
+            ))
+            record = OtpToken(user_id=user_id, token_hash=token_hash, expires_at=expires_at)
+            s.add(record)
+            s.flush()
+        return plain
+
+    def verify_otp_token(self, app_id: str, token: str) -> Optional[str]:
+        """Verify a 6-digit OTP code. Returns user_id if valid, else None."""
+        with self._session() as s:
+            record = s.execute(
+                select(OtpToken)
+                .join(User, User.id == OtpToken.user_id)
+                .where(User.app_id == app_id, OtpToken.used_at.is_(None))
+            ).scalars().all()
+            for cand in record:
+                if self._token_service.verify_token(token, cand.token_hash):
+                    if cand.expires_at and cand.expires_at < datetime.now(timezone.utc):
+                        continue
+                    cand.used_at = datetime.now(timezone.utc)
+                    s.flush()
+                    return cand.user_id
+            return None
 
     # ------------------------------------------------------------------ #
     # Audit

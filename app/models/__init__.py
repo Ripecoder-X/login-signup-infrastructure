@@ -77,6 +77,7 @@ class User(ModelBase):
     roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
     reset_tokens = relationship("PasswordResetToken", back_populates="user", cascade="all, delete-orphan")
     verification_tokens = relationship("EmailVerificationToken", back_populates="user", cascade="all, delete-orphan")
+    otp_tokens = relationship("OtpToken", back_populates="user", cascade="all, delete-orphan")
 
 
 class Session(ModelBase):
@@ -209,3 +210,16 @@ class EmailVerificationToken(ModelBase):
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
 
     user = relationship("User", back_populates="verification_tokens")
+
+
+class OtpToken(ModelBase):
+    __tablename__ = "otp_tokens"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(255), nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+
+    user = relationship("User", back_populates="otp_tokens")

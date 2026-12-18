@@ -1,14 +1,18 @@
 """Authentication routes."""
 
-from flask import Blueprint, current_app, jsonify, request
+from datetime import datetime, timezone, timedelta
 
-from app.core.exceptions import AuthError, NotFoundError
+from flask import Blueprint, current_app, jsonify, redirect, request
+
+from app.core.exceptions import AuthError, NotFoundError, UnauthorizedError, ValidationError
 from app.middleware.rate_limiting import limiter
 from app.schemas.auth import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
+    OtpRequest,
+    OtpVerifyRequest,
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -90,14 +94,197 @@ def register():
 def login():
     body = _json_body(LoginRequest)
     service = current_app.auth_service
+    app_id = _resolve_app_id()
+    email = body.email.strip().lower()
+
+    # Verify credentials first (no tokens issued yet)
+    user = service._users.get_user_by_email(app_id, email)
+    if user is None or not user.is_active:
+        service._password.hash("dummy-password-placeholder")
+        raise UnauthorizedError("Invalid credentials")
+    if not service._password.verify(body.password, user.password_hash or ""):
+        service._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.failed",
+                                   description="Failed login attempt", ip_address=request.remote_addr)
+        raise UnauthorizedError("Invalid credentials")
+
+    # If OTP check is enabled, issue a challenge + send OTP instead of tokens
+    if current_app.config.get("OTP_CHECK", False):
+        otp_code = current_app.provider.create_otp_token(app_id=app_id, user_id=user.id)
+        # Send OTP via email
+        try:
+            otp_url = f"{current_app.config.get('BASE_URL', '')}/api/v1/auth/verify-otp"
+            body_text = (
+                f"Your login OTP code is: {otp_code}\n"
+                f"This code expires in {current_app.config.get('OTP_EXPIRY', 300) // 60} minutes.\n"
+                f"If you did not request this, ignore this email."
+            )
+            current_app.account_service._email.send(
+                to=user.email,
+                subject="Your login OTP code",
+                body=body_text,
+            )
+        except Exception:
+            # OTP delivery failure should not leak whether account exists
+            pass
+        # Create a short-lived challenge JWT containing user_id + app_id
+        token_service: TokenService = current_app.token_service
+        now = datetime.now(timezone.utc)
+        challenge_payload = {
+            "sub": user.id,
+            "app_id": app_id,
+            "typ": "otp_challenge",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(seconds=current_app.config.get("OTP_EXPIRY", 300))).timestamp()),
+        }
+        import jwt
+        challenge = jwt.encode(challenge_payload, current_app.config["SECRET_KEY"], algorithm="HS256")
+        service._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.otp_sent",
+                                   description="OTP sent for login", ip_address=request.remote_addr)
+        return jsonify({"otp_required": True, "challenge": challenge}), 200
+
+    # Normal login path (OTP disabled)
     result = service.login(
-        app_id=_resolve_app_id(),
+        app_id=app_id,
         email=body.email,
         password=body.password,
         user_agent=request.headers.get("User-Agent"),
         ip_address=request.remote_addr,
     )
     return jsonify(AuthResponse(**result).model_dump()), 200
+
+
+@bp.post("/verify-otp")
+@limiter.limit("10/minute")
+def verify_otp():
+    body = _json_body(OtpVerifyRequest)
+    app_id = _resolve_app_id()
+
+    # Decode challenge JWT to get user_id
+    import jwt
+    try:
+        payload = jwt.decode(
+            body.challenge,
+            current_app.config["SECRET_KEY"],
+            algorithms=["HS256"],
+        )
+    except jwt.ExpiredSignatureError:
+        raise UnauthorizedError("OTP challenge expired")
+    except jwt.InvalidTokenError:
+        raise UnauthorizedError("Invalid OTP challenge")
+
+    if payload.get("typ") != "otp_challenge":
+        raise UnauthorizedError("Invalid OTP challenge type")
+
+    user_id = payload["sub"]
+    # Verify app_id matches
+    if payload.get("app_id") != app_id:
+        raise UnauthorizedError("Invalid OTP challenge")
+
+    # Verify the OTP code
+    verified_user_id = current_app.provider.verify_otp_token(app_id=app_id, token=body.otp_code)
+    if not verified_user_id or verified_user_id != user_id:
+        service = current_app.auth_service
+        service._audit.store_event(app_id=app_id, user_id=user_id, event_type="login.otp_failed",
+                                   description="Failed OTP verification", ip_address=request.remote_addr)
+        raise UnauthorizedError("Invalid or expired OTP code")
+
+    # OTP valid — issue tokens via normal login path (skip password re-check)
+    service = current_app.auth_service
+    user = service._users.get_user_by_id(app_id, user_id)
+    if not user or not user.is_active:
+        raise UnauthorizedError("Invalid credentials")
+
+    # Create session
+    session = service._sessions.create_session(
+        app_id=app_id, user_id=user.id, refresh_token_hash="",
+        user_agent=request.headers.get("User-Agent"), ip_address=request.remote_addr,
+        expires_in=service._settings.session_expiry,
+    )
+    refresh_token = service._tokens.encode_refresh_token(
+        service._tokens.create_refresh_token_payload(subject=user.id, app_id=app_id, session_id=session.id)
+    )
+    refresh_hash = service._tokens.hash_token(refresh_token)
+    service._refresh_tokens.create_refresh_token(
+        app_id=app_id, session_id=session.id, token_hash=refresh_hash,
+        expires_in=service._settings.refresh_token_expiry,
+    )
+    access_token = service._tokens.create_access_token(subject=user.id, app_id=app_id)
+    service._sessions.update_session_activity(app_id, session.id)
+    service._audit.store_event(app_id=app_id, user_id=user.id, event_type="login.success",
+                               description="User logged in via OTP", ip_address=request.remote_addr)
+
+    return jsonify(AuthResponse(**{
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "is_verified": user.is_verified,
+            "is_active": user.is_active,
+            "created_at": user.created_at.isoformat() if user.created_at else None,
+        },
+        "tokens": {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "access_token_expires_in": service._settings.access_token_expiry,
+        },
+        "session_id": session.id,
+    }).model_dump()), 200
+
+
+@bp.post("/resend-otp")
+@limiter.limit("5/minute")
+def resend_otp():
+    import jwt
+    from datetime import datetime, timezone, timedelta
+    data = request.get_json(silent=True) or {}
+    challenge = data.get("challenge", "")
+    if not challenge:
+        raise UnauthorizedError("Missing OTP challenge")
+
+    try:
+        payload = jwt.decode(
+            challenge,
+            current_app.config["SECRET_KEY"],
+            algorithms=["HS256"],
+        )
+    except jwt.ExpiredSignatureError:
+        raise UnauthorizedError("OTP challenge expired")
+    except jwt.InvalidTokenError:
+        raise UnauthorizedError("Invalid OTP challenge")
+
+    if payload.get("typ") != "otp_challenge":
+        raise UnauthorizedError("Invalid OTP challenge type")
+
+    app_id = payload.get("app_id")
+    user_id = payload.get("sub")
+    if not app_id or not user_id:
+        raise UnauthorizedError("Invalid OTP challenge")
+
+    # Generate and send a new OTP
+    otp_code = current_app.provider.create_otp_token(app_id=app_id, user_id=user_id)
+    user = service._users.get_user_by_id(app_id, user_id) if False else None
+    # Fetch user via auth service helper
+    auth_svc = current_app.auth_service
+    user = auth_svc._users.get_user_by_id(app_id, user_id)
+    if not user:
+        raise UnauthorizedError("User not found")
+
+    try:
+        body_text = (
+            f"Your new login OTP code is: {otp_code}\n"
+            f"This code expires in {current_app.config.get('OTP_EXPIRY', 300) // 60} minutes.\n"
+            f"If you did not request this, ignore this email."
+        )
+        current_app.account_service._email.send(
+            to=user.email,
+            subject="Your new login OTP code",
+            body=body_text,
+        )
+    except Exception:
+        pass
+
+    auth_svc._audit.store_event(app_id=app_id, user_id=user_id, event_type="login.otp_resent",
+                                description="OTP resent for login", ip_address=request.remote_addr)
+    return jsonify({"message": "A new OTP code has been sent"}), 200
 
 
 @bp.post("/logout")
@@ -156,3 +343,9 @@ def verify_email():
     service = current_app.account_service
     service.verify_email(app_id=_resolve_app_id(), token=body.token)
     return jsonify({"message": "Email verified"}), 200
+
+
+@bp.get("/reset-password")
+def reset_password_redirect():
+    token = request.args.get("token", "")
+    return redirect(f"http://127.0.0.1:3000/api/v1/auth/reset-password?token={token}", code=302)

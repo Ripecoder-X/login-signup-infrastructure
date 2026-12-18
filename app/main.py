@@ -50,6 +50,8 @@ def create_app(settings: Settings = None) -> Flask:
         BASE_URL=settings.base_url,
         DEBUG=settings.debug,
         IS_VERCEL=IS_VERCEL,
+        OTP_CHECK=settings.otp_check,
+        OTP_EXPIRY=settings.otp_expiry,
     )
 
     # ---- Logging ----
